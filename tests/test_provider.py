@@ -446,6 +446,7 @@ async def test_the_station_name_joins_the_album_line() -> None:
     mass = FakeMass()
     provider = _provider(mass)
     provider._shazam = FakeShazam()
+    _set_config(provider, source_label=True)
     session_id = "radio-label"
 
     assert await provider.start_analysis(session_id, _streamdetails(MediaType.RADIO), PCM) is True
@@ -498,7 +499,7 @@ async def test_a_long_gap_falls_back_to_the_station() -> None:
     await provider.process_pcm_chunk(session_id, b"\x00" * SECOND * 10)
 
     await _wait_for(lambda: len(mass.shown) == 2)
-    assert mass.shown[-1][1].title == "Radio Freccia"
+    assert mass.shown[-1][1] == StreamMetadata(title="")
     await provider.cancel(session_id)
 
 
@@ -568,7 +569,7 @@ async def test_a_mid_track_match_after_a_gap_still_needs_two() -> None:
 
     assert shazam.calls == 3
     assert len(mass.shown) == 2
-    assert mass.shown[-1][1].title == "Radio Freccia"
+    assert mass.shown[-1][1] == StreamMetadata(title="")
     await provider.cancel(session_id)
 
 
@@ -586,7 +587,7 @@ async def test_a_station_that_matches_nothing_shows_its_name() -> None:
     assert mass.shown[-1][1].title == "Wódeczka"
 
     await _wait_for(lambda: len(mass.shown) == 2)
-    assert mass.shown[-1][1].title == "Radio Freccia"
+    assert mass.shown[-1][1] == StreamMetadata(title="")
 
     await _wait_for(lambda: len(mass.shown) == 3)
     assert mass.shown[-1][1].title == "Wódeczka"
@@ -594,10 +595,11 @@ async def test_a_station_that_matches_nothing_shows_its_name() -> None:
 
 
 async def test_a_live_source_keeps_its_track_when_nothing_matches() -> None:
-    """A record Shazam cannot identify is still playing; only a station falls back."""
+    """With the input name fallback off, a record Shazam cannot identify keeps its track."""
     mass = FakeMass()
     provider = _provider(mass)
     provider._shazam = SequenceShazam([ANSWER, ANSWER, None, None, None])
+    _set_config(provider, live_no_match_fallback=False)
     session_id = "talk-line-in"
 
     assert await provider.start_analysis(session_id, _streamdetails(), PCM) is True
@@ -730,7 +732,7 @@ async def test_a_live_input_that_matches_nothing_shows_its_name() -> None:
     assert mass.shown[-1][1].title == "Wódeczka"
 
     await _wait_for(lambda: len(mass.shown) == 2)
-    assert mass.shown[-1][1].title == "Line-in (Turntable Pi)"
+    assert mass.shown[-1][1] == StreamMetadata(title="")
     await provider.cancel(session_id)
 
 
@@ -889,6 +891,7 @@ async def test_a_line_in_is_labelled_with_its_device() -> None:
     mass.players = SimpleNamespace(
         get_audio_source_name=lambda _source, _pid: "Line-in (Turntable Pi)"
     )
+    _set_config(provider, source_label=True)
     session_id = "vinyl-label"
 
     assert await provider.start_analysis(session_id, _streamdetails(), PCM) is True

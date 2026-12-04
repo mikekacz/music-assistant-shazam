@@ -70,9 +70,9 @@ MAX_CONSENSUS: Final[int] = 5
 # Also recognise radio stations that send no metadata of their own.
 DEFAULT_RADIO: Final[bool] = True
 
-# Show the source (station or line-in) next to the album, so the card still says
-# which input is playing once a track is recognised.
-DEFAULT_SOURCE_LABEL: Final[bool] = True
+# Show the source (station or line-in) next to the album. Off by default: Music Assistant
+# shows the playing source on a line of its own.
+DEFAULT_SOURCE_LABEL: Final[bool] = False
 
 # Report the position inside the recognised track, when the answer carries one.
 DEFAULT_SHOW_POSITION: Final[bool] = False

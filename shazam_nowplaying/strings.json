@@ -6,7 +6,7 @@
   "config_entries": {
     "source_label": {
       "label": "Show the source name",
-      "description": "Show the radio station or the live input next to the album, so the player still says which source is playing once a track has been recognised. The fallback that clears the song when a record ends needs this name, so it is off when this is off."
+      "description": "Show the radio station or the live input next to the album. Music Assistant already shows the playing source on a line of its own, so this is only useful for a client that does not."
     },
     "radio": {
       "label": "Also recognise radio stations",

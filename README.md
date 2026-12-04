@@ -55,7 +55,7 @@ needs touching when a source misbehaves; the reasoning behind each number is in
 | Option | Default | Meaning |
 | :-- | :-- | :-- |
 | Detect speech with CLAP *(RAM heavy, check documentation)* | radio and casts | speech clears the card and pauses requests during adverts and links; costs about 1 GB of memory while loaded |
-| Show the source name | on | append the station or input to the album line; also what the fallback shows |
+| Show the source name | off | append the station or input to the album line |
 | Show the position in the track | off | report the matched offset as progress |
 | Check interval | 25 s | time between requests once a track is settled |
 | Quick check interval | 12 s | time between requests while an answer is unsettled |
@@ -257,7 +257,7 @@ so the comparison is relative, not a fixed level.
   makes the card blink. The gap must also be **22 dB below the programme**: a song that
   merely goes quiet keeps its card, because clearing it would be worse than showing the
   previous title a little longer. Music Assistant shows a report until it is replaced,
-  so the fallback is a report of the source name, not a withdrawal.
+  so the fallback is a report without a title, not a withdrawal.
 - **Nothing matching is also a run-out.** A stylus sitting in the run-out groove, or an
   input with nothing on it, matches nothing however long you wait. After three answers
   in a row that match nothing the card goes back to the input name — which covers the
@@ -268,8 +268,6 @@ so the comparison is relative, not a fixed level.
   that is a record that just began. A needle dropped in the middle of a track still
   needs the usual agreement (one by default), because nothing about it says a track
   started.
-
-The fallback needs the source name, so it is off when *Show the source name* is off.
 
 ### When the station goes to talk
 

@@ -946,12 +946,7 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         return True
 
     async def _source_label(self, streamdetails: StreamDetails) -> str | None:
-        """
-        Return the name of the source or station, as the player shows it.
-
-        The player card has room for a title, an artist and an album only, so the
-        name of the input has to ride along with one of them.
-        """
+        """Return the name of the source or station to show next to the album, if that is on."""
         if not self.get_config_value(CONF_SOURCE_LABEL, DEFAULT_SOURCE_LABEL):
             return None
         return await self._source_name(streamdetails)
@@ -1031,12 +1026,13 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         """
         Show the source itself again, because the last recognised track is over.
 
-        Music Assistant shows what this provider reports until it is replaced,
-        so the fallback is a report of the source name rather than a withdrawal.
+        Music Assistant shows what this provider reports until it is replaced, so the
+        fallback is a report without a title rather than a withdrawal: the card then
+        shows the source the way Music Assistant names it.
         """
-        if state.reported is None or not state.label:
+        if state.reported is None:
             return
-        if not self.report_stream_metadata(session_id, StreamMetadata(title=state.label)):
+        if not self.report_stream_metadata(session_id, StreamMetadata(title="")):
             state.stopped = True
             self.logger.info(
                 "Stopped recognising %s: the stream reports its own metadata", session_id
@@ -1044,7 +1040,7 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
             return
         state.reported = None
         state.recent.clear()
-        self.logger.info("Back to %s: %s", state.label, reason)
+        self.logger.info("Back to the source on %s: %s", session_id, reason)
 
     # --- side-end announcements -------------------------------------------
 
