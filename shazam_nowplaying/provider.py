@@ -1875,9 +1875,14 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         now = time.monotonic()
         if now < self._apple_down_until:
             return False, None
+        apple_id = result.apple_music_id
+        if not apple_id:
+            # The caller only gets here with an id; guard a direct call rather than ask
+            # Apple about "None", and report no answer so nothing is cached.
+            return False, None
         # The id belongs to the storefront Shazam was asked in; another one may not carry it.
         params = {
-            "id": result.apple_music_id,
+            "id": apple_id,
             "country": getattr(self._shazam, "endpoint_country", None) or "GB",
         }
         try:

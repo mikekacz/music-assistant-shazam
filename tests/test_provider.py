@@ -71,7 +71,7 @@ from shazam_nowplaying.segmenter import SegmentEvent, SegmentEventKind
 
 PCM = AudioFormat(content_type=ContentType.PCM_S16LE, sample_rate=8000, bit_depth=16, channels=2)
 SECOND = PCM.sample_rate * PCM.channels * 2
-ANSWER = {
+ANSWER: dict[str, Any] = {
     "matches": [{"id": "1", "offset": 42.0, "timeskew": 0.0002}],
     "track": {
         "key": "813096976",
