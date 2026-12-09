@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 — 2026-12-09
 
 Two features contributed by `lichuu`, both made opt-in so no existing install changes behaviour
 or talks to a new host without being asked, plus the hardening they needed.
