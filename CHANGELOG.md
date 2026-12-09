@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Two features contributed by `lichuu`, both made opt-in so no existing install changes behaviour
+or talks to a new host without being asked, plus the hardening they needed.
+
+- **Full-size Apple artwork** (pull request #3, thanks `lichuu`). Shazam links 400x400 covers;
+  *Use full-size Apple artwork* asks Apple's artwork server for 1200x1200 instead, which looks
+  sharp on a TV or dashboard. Off by default, because each cover then downloads about five times
+  larger. Apple never upscales past the original, so a small source is returned as it is. The URL
+  rewrite matches the host exactly and leaves a URL carrying a query string alone.
+- **Track length from Apple for a record the library does not know** (pull request #4, thanks
+  `lichuu`). *Look up the length on Apple* asks Apple's public catalogue (`itunes.apple.com`,
+  no key) for the length of the recording Shazam matched, by the id most answers carry, so the
+  end of a track outside the library can be armed instead of relying on the fixed 180 s. Off by
+  default as it is a second outbound host. One request per track, cached; an empty answer is
+  cached as "Apple does not carry it".
+- **A failing Apple is not asked once per track.** A failed lookup (host unreachable, or junk
+  answer) is not cached but holds off every further request for *Back off from Apple after a
+  failure* (`apple_retry_seconds`, 120 s by default), so a dead host cannot add the 5 s timeout to
+  every answer. A length shorter than a second is ignored, mirroring the library's own guard, so a
+  junk value cannot arm the track immediately and pin the cadence to the quick interval.
+
 ## 0.5.1 — 2026-12-07
 
 Follow-up to the catalog reading of 0.5.0, which accepted the release and asked for one change,

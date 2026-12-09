@@ -12,6 +12,7 @@ lifecycle, silence gate, consensus, reporting — not Shazam.
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 import struct
 import tempfile
@@ -56,6 +57,9 @@ from shazam_nowplaying.constants import (
     CONF_ANNOUNCE_REPEAT_INTERVAL,
     CONF_ANNOUNCE_REPEAT_MAX,
     CONF_ANNOUNCE_TTS,
+    CONF_APPLE_ARTWORK,
+    CONF_APPLE_LENGTH,
+    CONF_APPLE_RETRY,
     CONF_GAP_DROP,
     CONF_RADIO_GAP_DROP,
     CONF_SPEECH,
@@ -230,6 +234,32 @@ async def test_recognises_and_reports_a_live_source() -> None:
     assert metadata.album == "Urwany film"
     assert metadata.image_url == "https://example.test/cover.jpg"
     await provider.cancel(session_id)
+
+
+async def test_artwork_is_upsized_only_when_enabled() -> None:
+    """The cover Shazam links is reported as it is unless full-size artwork is on."""
+    linked = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg"
+
+    async def _covered(**overrides: Any) -> str | None:
+        answer = copy.deepcopy(ANSWER)
+        answer["track"]["images"] = {"coverarthq": linked}
+        mass = FakeMass()
+        provider = _provider(mass)
+        _set_config(provider, **overrides)
+        provider._shazam = FakeShazam(answer)
+        session_id = "session-1"
+        assert await provider.start_analysis(session_id, _streamdetails(), PCM) is True
+        provider._state[session_id].interval = 0.02
+        await provider.process_pcm_chunk(session_id, _tone(13.0))
+        await _wait_for(lambda: bool(mass.shown))
+        await provider.cancel(session_id)
+        return mass.shown[0][1].image_url
+
+    assert await _covered() == linked
+    assert (
+        await _covered(apple_artwork=True)
+        == "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg"
+    )
 
 
 async def test_silence_is_never_sent() -> None:
@@ -1009,12 +1039,13 @@ class FakeAppleSession:
 
 
 async def test_track_length_falls_back_to_apple() -> None:
-    """A record the library does not know gets its length from Apple, once."""
+    """A record the library does not know gets its length from Apple, once, when enabled."""
     mass = FakeMass()
     mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
     session = FakeAppleSession({"results": [{"trackTimeMillis": 387213}]})
     mass.http_session = session
     provider = _provider(mass)
+    _set_config(provider, apple_track_length=True)
     provider._shazam = SimpleNamespace(endpoint_country="PL")
     result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id="1097861770")
 
@@ -1027,6 +1058,20 @@ async def test_track_length_falls_back_to_apple() -> None:
     ]
 
 
+async def test_apple_length_lookup_is_off_by_default() -> None:
+    """Without the setting an unknown record makes no second outbound request."""
+    mass = FakeMass()
+    mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
+    session = FakeAppleSession({"results": [{"trackTimeMillis": 387213}]})
+    mass.http_session = session
+    provider = _provider(mass)
+    provider._shazam = SimpleNamespace(endpoint_country="GB")
+    result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id="1097861770")
+
+    assert await provider._track_candidates(result) == []
+    assert session.requests == []
+
+
 async def test_library_length_is_not_asked_of_apple() -> None:
     """A length the library knows is used as it is, and an answer without an id asks nobody."""
     mass = FakeMass()
@@ -1036,6 +1081,7 @@ async def test_library_length_is_not_asked_of_apple() -> None:
     session = FakeAppleSession({"results": [{"trackTimeMillis": 387213}]})
     mass.http_session = session
     provider = _provider(mass)
+    _set_config(provider, apple_track_length=True)
     known = Recognition(title="Move On Up", artist="Curtis Mayfield", apple_music_id="1")
     assert await provider._track_candidates(known) == [200.0]
 
@@ -1044,27 +1090,49 @@ async def test_library_length_is_not_asked_of_apple() -> None:
     assert session.requests == []
 
 
-async def test_apple_failure_is_asked_again() -> None:
-    """An unreachable Apple leaves the length unknown without caching the failure."""
+async def test_apple_failure_backs_off_instead_of_retrying_per_track() -> None:
+    """An unreachable Apple is left alone for a while, then asked again, and never cached."""
     mass = FakeMass()
     mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
     session = FakeAppleSession(TimeoutError())
     mass.http_session = session
     provider = _provider(mass)
+    _set_config(provider, apple_track_length=True, apple_retry_seconds=120)
     result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id="1097861770")
 
+    # the failure is not cached, but it holds off every further request
     assert await provider._track_candidates(result) == []
+    other = Recognition(title="Dreams", artist="Fleetwood Mac", apple_music_id="2")
+    assert await provider._track_candidates(other) == []
+    assert len(session.requests) == 1
 
+    # once the window has passed, the next track is asked again
+    provider._apple_down_until = 0.0
     session.answer = {"results": [{"trackTimeMillis": 387213}]}
-    assert await provider._track_candidates(result) == [pytest.approx(387.213)]
+    assert await provider._track_candidates(other) == [pytest.approx(387.213)]
     assert len(session.requests) == 2
 
-    # an id the storefront does not carry is an answer, and it is kept
-    other = Recognition(title="Dreams", artist="Fleetwood Mac", apple_music_id="2")
-    session.answer = {"resultCount": 0, "results": []}
-    assert await provider._track_candidates(other) == []
-    assert await provider._track_candidates(other) == []
-    assert len(session.requests) == 3
+
+async def test_apple_empty_answer_is_cached_but_a_junk_length_is_ignored() -> None:
+    """Apple not carrying an id is an answer; a nonsense length is not used."""
+    mass = FakeMass()
+    mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
+    session = FakeAppleSession({"resultCount": 0, "results": []})
+    mass.http_session = session
+    provider = _provider(mass)
+    _set_config(provider, apple_track_length=True)
+    missing = Recognition(title="Dreams", artist="Fleetwood Mac", apple_music_id="2")
+
+    assert await provider._track_candidates(missing) == []
+    assert await provider._track_candidates(missing) == []
+    assert len(session.requests) == 1
+
+    # a length shorter than a second must not arm the track immediately
+    junk = Recognition(title="Song", artist="Artist", apple_music_id="3")
+    session.answer = {"results": [{"trackTimeMillis": 500}]}
+    assert await provider._track_candidates(junk) == []
+    assert await provider._track_candidates(junk) == []
+    assert len(session.requests) == 2
 
 
 def test_speech_mid_track_is_ignored() -> None:
@@ -1128,6 +1196,20 @@ async def test_settings_start_with_the_speech_switch_and_are_grouped() -> None:
     assert labels["live"] == "Turntable and live inputs"
     assert labels["announcements"] == "Announcements"
     assert labels["radio"] == "Radio"
+
+
+async def test_the_two_apple_options_are_off_by_default() -> None:
+    """Neither Apple feature may talk to Apple unless the operator asks for it."""
+    provider = _provider(FakeMass())
+    entries = {entry.key: entry for entry in await provider.get_config_entries()}
+
+    assert entries[CONF_APPLE_ARTWORK].default_value is False
+    assert entries[CONF_APPLE_LENGTH].default_value is False
+    # the back-off only exists to serve the lookup it is named after
+    retry = entries[CONF_APPLE_RETRY]
+    assert retry.default_value == 120
+    assert retry.advanced is True
+    assert retry.depends_on == CONF_APPLE_LENGTH
 
 
 async def test_a_station_with_its_own_titles_is_not_analysed() -> None:

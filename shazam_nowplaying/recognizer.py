@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import urllib.parse
 import wave
 from dataclasses import dataclass
 from typing import Any
@@ -29,7 +30,7 @@ _S16_FULL_SCALE = 32768.0
 # Subsampling stride for the RMS estimate: a gate does not need every sample.
 _RMS_STRIDE = 4
 # The size Apple's artwork server is asked for; it never upscales past the original.
-_ARTWORK_SIZE = 1200
+ARTWORK_SIZE = 1200
 # The trailing size of an Apple artwork URL, as in ".../400x400cc.jpg".
 _APPLE_ARTWORK_SIZE = re.compile(r"/\d+x\d+(?=[a-z]*\.[a-z]+$)")
 
@@ -205,21 +206,32 @@ def _artwork_from_track(track: Any) -> str | None:
     for key in ("photo_url", "artwork_url"):
         value = _get(track, key)
         if value:
-            return _full_size_artwork(str(value).strip()) or None
+            return str(value).strip() or None
     images = _get(track, "images")
     if isinstance(images, dict):
         for key in ("coverarthq", "coverart", "background"):
             value = images.get(key)
             if value:
-                return _full_size_artwork(str(value).strip()) or None
+                return str(value).strip() or None
     return None
 
 
-def _full_size_artwork(url: str) -> str:
-    """Ask Apple for a large cover instead of the 400x400 one Shazam links."""
-    if "mzstatic.com" not in url:
+def full_size_artwork_url(url: str) -> str:
+    """
+    Ask Apple for a large cover instead of the 400x400 one Shazam links.
+
+    Only ``mzstatic.com`` URLs are rewritten, and only when they carry a
+    trailing size; anything else, including a query string, is left as it is.
+    Apple never upscales past the original, so a source smaller than the
+    requested size is returned as uploaded.
+    """
+    scheme, netloc, path, query, fragment = urllib.parse.urlsplit(url)
+    if netloc != "mzstatic.com" and not netloc.endswith(".mzstatic.com"):
         return url
-    return _APPLE_ARTWORK_SIZE.sub(f"/{_ARTWORK_SIZE}x{_ARTWORK_SIZE}", url)
+    if query or fragment:
+        return url
+    path = _APPLE_ARTWORK_SIZE.sub(f"/{ARTWORK_SIZE}x{ARTWORK_SIZE}", path)
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, fragment))
 
 
 def _album_from_sections(sections: Any) -> str | None:

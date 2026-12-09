@@ -243,11 +243,15 @@ recognised title and artist:
   keeps them all and picks the **shortest one that still contains the current offset**, because
   the offset cannot sit past the end of the recording that is playing. That is what stops a
   9-minute track from being timed as its 3-minute single.
-- A record that is **not in the library at all** is looked up at Apple. Most Shazam answers carry
-  the Apple Music id of the matched recording, and Apple's public catalogue lookup
-  (`itunes.apple.com/lookup`, no account or key) returns its length. That is one request per
-  track, with a 5 s timeout; the id is only valid in the storefront Shazam answered from, so the
-  lookup names the same country. A failed request is tried again at the next answer for the track.
+- A record that is **not in the library at all** is looked up at Apple **only when *Look up the
+  length on Apple* (`apple_track_length`) is on** — off by default, because it is a second
+  outbound host. Most Shazam answers carry the Apple Music id of the matched recording, and
+  Apple's public catalogue lookup (`itunes.apple.com/lookup`, no account or key) returns its
+  length. That is one request per track, with a 5 s timeout; the id is only valid in the
+  storefront Shazam answered from, so the lookup names the same country. An empty answer is
+  cached as "Apple does not carry it"; a failed request is not cached, but holds off every
+  further request for `apple_retry_seconds` (120 s by default) so a dead host is not asked once
+  per track.
 - A recording Apple does not carry has no id, and gets no length; the provider falls back to
   `arm_offset_seconds`.
 
@@ -264,6 +268,12 @@ stripped, so that alternation neither restarts the position nor re-reports the c
 - **`source_label`** — appends the station or input to the album line, because Music Assistant
   has nowhere else to put it.
 - **`show_position`** — reports the offset as playback position.
+- **`apple_artwork`** — the cover is reported as Shazam links it, a 400x400 `mzstatic.com`
+  image. With *Use full-size Apple artwork* on, the same URL is asked for at 1200x1200, and
+  Apple never upscales past the original, so a small source is returned as it is. The rewrite
+  matches the host exactly (not a substring) and leaves a URL carrying a query string alone.
+  Recognition itself is untouched: the recogniser returns the URL Shazam linked, and the
+  provider decides at report time whether to upsize it.
 - **`radio`**, **`radio_talk_fallback`**, **`radio_talk_after_misses`** — a station that matches
   nothing is in an advert or a talk break, so the card returns to the station name after
   `radio_talk_after_misses` misses (default 1).
@@ -307,7 +317,10 @@ stripped, so that alternation neither restarts the position nor re-reports the c
 | `settled_offset` | 45 s | offset after which quiet polling may apply | `arm_percent` |
 | `quiet_interval` | 90 s | how rarely the middle of a track is checked | `arm_percent`, `arm_offset_seconds`, `end_margin_seconds` |
 | `arm_percent` | 80 % | when close listening resumes (length known) | `quiet_interval`, `end_margin_seconds` |
-| `arm_offset_seconds` | 180 s | the same when the length is unknown | `quiet_interval` |
+| `arm_offset_seconds` | 180 s | the same when the length is unknown | `quiet_interval`, `apple_track_length` |
+| `apple_track_length` | off | ask Apple for the length of a record the library does not know | `arm_percent`, `apple_retry_seconds` |
+| `apple_retry_seconds` | 120 s | how long to leave Apple alone after a failed request | `apple_track_length` |
+| `apple_artwork` | off | report the cover at 1200x1200 instead of the linked 400x400 | download size only |
 | `end_margin_seconds` | 15 s | never sleep past the expected end | `quiet_interval`, `arm_percent` |
 | `idle_interval` | 300 s | what happens after the card is cleared | `LEVEL_RISE` (wakes it) |
 | `consensus` | 1 | votes needed to change the card | `fast_relock`, `radio_talk_after_misses` |
@@ -485,7 +498,8 @@ cleared.
 ## 11. Known limits
 
 - **A track neither the library nor Apple knows** gets no length, so only `arm_offset_seconds`
-  applies and the quiet phase is guesswork.
+  applies and the quiet phase is guesswork. With the Apple lookup off (the default) that is every
+  record the library does not hold.
 - **Side-end events cannot see a physical side change.** A run-out and a silent intro of a
   just-flipped side look identical; the episode continues until music, a source switch or the
   repeat cap. An MA/provider restart loses the current `side_id` and index; HA can fall back to

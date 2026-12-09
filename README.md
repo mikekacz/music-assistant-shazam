@@ -30,7 +30,7 @@ library and stores nothing.
 | **aiosendspin 11** — *only when you analyse a Sendspin line-in*, and **not a requirement of this provider** | if you listen to a turntable that reaches Music Assistant as a Sendspin source, the server must be able to start that source. 2.11 betas (`2.11.0b11`) ship aiosendspin 10 and cannot: the client logs `Ignoring source start: the client is unavailable or without playback`, so no audio arrives and there is nothing to recognise. That is a Music Assistant/Sendspin matter — radio works on any 2.11, and the provider never checks the version |
 | **A live source that allows audio analysis**, or a radio station | Sendspin exposes *Allow audio analysis* per device, on by default; a source with it off is never analysed |
 | **Outbound HTTPS to `shazam.com`** | recognition runs against Shazam's API. No account, key or subscription is needed |
-| Outbound HTTPS to `itunes.apple.com` *(optional)* | Apple's public catalogue lookup gives the length of a track the library does not know. Without it recognition works the same and the fixed arm position applies |
+| Outbound HTTPS to `itunes.apple.com` *(only with the Apple length lookup on)* | with *Look up the length on Apple* enabled, Apple's public catalogue gives the length of a track the library does not know. Off by default: recognition works the same without it and the fixed arm position applies |
 | `shazamio 0.9.0` (installed automatically) | the recognition library, declared in `manifest.json`; wheels exist for x86_64 and aarch64, so a Pi or an ARM server works |
 
 Nothing else is required: no database, no pre-indexed library, no ffmpeg on your side
@@ -58,6 +58,8 @@ needs touching when a source misbehaves; the reasoning behind each number is in
 | Detect speech with CLAP *(RAM heavy, check documentation)* | radio and casts | speech clears the card and pauses requests during adverts and links; costs about 1 GB of memory while loaded |
 | Show the source name | off | append the station or input to the album line |
 | Show the position in the track | off | report the matched offset as progress |
+| Use full-size Apple artwork | off | ask Apple for a 1200x1200 cover instead of the 400x400 Shazam links; sharper on a TV or dashboard, but each cover downloads about five times larger |
+| Look up the length on Apple | off | ask Apple's public catalogue for the length of a track the library does not know, so the end of it can be armed; one request per track to a second outbound host |
 | Check interval | 25 s | time between requests once a track is settled |
 | Quick check interval | 12 s | time between requests while an answer is unsettled |
 | Answers that must agree | 1 | identical answers in a row before a track is reported |
@@ -83,6 +85,7 @@ can be turned off on a small host. Recognition itself costs no model download.
 | Quiet interval while mid-track *(advanced)* | 90 s | how rarely the middle of a known track is checked |
 | Arm for the end of the track at *(advanced)* | 80 % | from here checks return to the quick interval |
 | Arm position when the length is unknown *(advanced)* | 180 s | the same for a record neither the library nor Apple knows |
+| Back off from Apple after a failure *(advanced)* | 120 s | while the Apple length lookup is on, wait this long after a failed request instead of asking once per track |
 | Stop waiting this long before the track ends *(advanced)* | 15 s | the quiet wait never runs past this point |
 | Wait this long while nothing is playing *(advanced)* | 300 s | after the card falls back, until the level rises again |
 
@@ -386,12 +389,13 @@ first rule that applies wins:
 | an identified track, still before its end | **90 s** |
 | the same track, past 80 % of its length | **12 s** again |
 
-The last two need a track length, which comes from the Music Assistant library. A record the
-library does not know is looked up at Apple, by the id of the recording that Shazam sends with
-most answers. When neither knows it, the track is armed 180 s in instead, and the wait is always
-clamped so it cannot run past either the arm point or the expected end of the track — a 90 s
-wait scheduled seven seconds before the last fifth was a real bug that left a new song unnamed
-for a minute and a half.
+The last two need a track length, which comes from the Music Assistant library. With *Look up the
+length on Apple* on, a record the library does not know is looked up at Apple by the id of the
+recording that Shazam sends with most answers; off by default, and the lookup is skipped while a
+previous Apple request is failing. When neither knows it, the track is armed 180 s in instead, and
+the wait is always clamped so it cannot run past either the arm point or the expected end of the
+track — a 90 s wait scheduled seven seconds before the last fifth was a real bug that left a new
+song unnamed for a minute and a half.
 
 **A change is still not a vote.** An answer that names a different track and matched within
 its first 30 s is reported at once; with *Answers that must agree* at its default of one, any

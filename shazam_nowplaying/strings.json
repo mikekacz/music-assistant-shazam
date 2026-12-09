@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "Shazam Now Playing",
-    "description": "Identifies what a live input such as a turntable, or a radio station that sends no titles, plays, using Shazam's unofficial API (at your own risk). Speech detection downloads a CLAP model from Hugging Face (about 590 MB of weights, ~1 GB of RAM while loaded); a diagnostic option can save one window to disk. Optionally plays a chime or speaks a reminder when a record side ends, and fires a Home Assistant event (shazam_nowplaying_side_end) that an automation can act on."
+    "description": "Identifies what a live input such as a turntable, or a radio station that sends no titles, plays, using Shazam's unofficial API (at your own risk). Speech detection downloads a CLAP model from Hugging Face (about 590 MB of weights, ~1 GB of RAM while loaded); a diagnostic option can save one window to disk. Optionally plays a chime or speaks a reminder when a record side ends, and fires a Home Assistant event (shazam_nowplaying_side_end) that an automation can act on. Two options off by default call Apple's public catalogue, a second outbound host besides Shazam: one adds the length of a track the library does not know, the other asks for the cover at full size."
   },
   "config_entries": {
     "source_label": {
@@ -15,6 +15,14 @@
     "show_position": {
       "label": "Show the position in the track",
       "description": "Report how far into the recognised track the window matched, so the player shows progress instead of only the title."
+    },
+    "apple_artwork": {
+      "label": "Use full-size Apple artwork",
+      "description": "Ask Apple's artwork server for a 1200x1200 cover instead of the 400x400 one Shazam links. The cover looks sharp on a TV, a dashboard or an e-ink frame, but each one downloads about five times larger; Apple never upscales past the original, so a small source is left as it is. Off by default."
+    },
+    "apple_track_length": {
+      "label": "Look up the length on Apple",
+      "description": "When the library does not know a record, ask Apple's public catalogue for the length of the recording Shazam matched, and use it to arm the end of the track. This is one request per track to itunes.apple.com, a second outbound host besides Shazam; without it the fixed arm position below applies instead. Off by default."
     },
     "interval": {
       "label": "Recognition interval",
@@ -87,7 +95,11 @@
     },
     "arm_offset_seconds": {
       "label": "Arm position when the track length is unknown",
-      "description": "Seconds into the track after which checks return to the quick interval when the library does not know the recording, as happens with a record that is not in the collection. With the length known, the percentage setting above is used instead. Set to 0 to keep the plain interval for unknown records."
+      "description": "Seconds into the track after which checks return to the quick interval when the length is unknown, as happens with a record neither the library nor Apple knows. With the length known, the percentage setting above is used instead. Set to 0 to keep the plain interval for unknown records."
+    },
+    "apple_retry_seconds": {
+      "label": "Back off from Apple after a failure",
+      "description": "When Apple cannot be reached or answers nothing usable, wait this long before asking again, rather than trying once per track. Only used while the Apple length lookup is on. Lower it to recover sooner from a blip, raise it to leave a persistently unreachable host alone."
     },
     "deep_gap_db": {
       "label": "Drop that means playback stopped",

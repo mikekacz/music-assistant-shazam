@@ -41,6 +41,7 @@ from .constants import (
     ANNOUNCE_REASON_REPEAT,
     APPLE_LOOKUP_TIMEOUT,
     APPLE_LOOKUP_URL,
+    APPLE_RETRY_SECONDS,
     CONF_ANNOUNCE,
     CONF_ANNOUNCE_AFTER,
     CONF_ANNOUNCE_CHIME_URL,
@@ -51,6 +52,9 @@ from .constants import (
     CONF_ANNOUNCE_REPEAT_MAX,
     CONF_ANNOUNCE_TEXT,
     CONF_ANNOUNCE_TTS,
+    CONF_APPLE_ARTWORK,
+    CONF_APPLE_LENGTH,
+    CONF_APPLE_RETRY,
     CONF_ARM_OFFSET,
     CONF_ARM_PERCENT,
     CONF_CONSENSUS,
@@ -86,6 +90,8 @@ from .constants import (
     DEFAULT_ANNOUNCE_REPEAT_INTERVAL,
     DEFAULT_ANNOUNCE_REPEAT_MAX,
     DEFAULT_ANNOUNCE_TEXT,
+    DEFAULT_APPLE_ARTWORK,
+    DEFAULT_APPLE_LENGTH,
     DEFAULT_ARM_OFFSET,
     DEFAULT_ARM_PERCENT,
     DEFAULT_CONSENSUS,
@@ -116,6 +122,7 @@ from .constants import (
     MAX_ANNOUNCE_AFTER,
     MAX_ANNOUNCE_REPEAT_INTERVAL,
     MAX_ANNOUNCE_REPEAT_MAX,
+    MAX_APPLE_RETRY_SECONDS,
     MAX_ARM_OFFSET,
     MAX_ARM_PERCENT,
     MAX_CONSENSUS,
@@ -136,6 +143,7 @@ from .constants import (
     MIN_ANNOUNCE_AFTER,
     MIN_ANNOUNCE_REPEAT_INTERVAL,
     MIN_ANNOUNCE_REPEAT_MAX,
+    MIN_APPLE_RETRY_SECONDS,
     MIN_ARM_OFFSET,
     MIN_ARM_PERCENT,
     MIN_CONSENSUS,
@@ -163,6 +171,7 @@ from .recognizer import (
     PcmRing,
     Recognition,
     downconvert_to_s16,
+    full_size_artwork_url,
     identify,
     parse_track_length,
     pcm_rms_dbfs,
@@ -288,6 +297,8 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         self._classifier: ClapClassifier | None = None
         self._state: dict[str, _SessionState] = {}
         self._duration_cache: dict[tuple[str, str], list[float]] = {}
+        # While Apple is unreachable, stop asking until this monotonic deadline.
+        self._apple_down_until: float = 0.0
         # Announcements are keyed by the source URI, not by the session: the
         # clip stops the source, which ends the session and starts a new one.
         self._announce_tasks: dict[str, asyncio.Task[None]] = {}
@@ -360,6 +371,22 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
                 category_label="General",
                 type=ConfigEntryType.BOOLEAN,
                 default_value=DEFAULT_SHOW_POSITION,
+                required=False,
+            ),
+            ConfigEntry(
+                key=CONF_APPLE_ARTWORK,
+                category="general",
+                category_label="General",
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_APPLE_ARTWORK,
+                required=False,
+            ),
+            ConfigEntry(
+                key=CONF_APPLE_LENGTH,
+                category="general",
+                category_label="General",
+                type=ConfigEntryType.BOOLEAN,
+                default_value=DEFAULT_APPLE_LENGTH,
                 required=False,
             ),
             ConfigEntry(
@@ -497,6 +524,17 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
                 range=(MIN_ARM_OFFSET, MAX_ARM_OFFSET),
                 required=False,
                 advanced=True,
+            ),
+            ConfigEntry(
+                key=CONF_APPLE_RETRY,
+                category="live",
+                category_label="Turntable and live inputs",
+                type=ConfigEntryType.INTEGER,
+                default_value=int(APPLE_RETRY_SECONDS),
+                range=(MIN_APPLE_RETRY_SECONDS, MAX_APPLE_RETRY_SECONDS),
+                required=False,
+                advanced=True,
+                depends_on=CONF_APPLE_LENGTH,
             ),
             ConfigEntry(
                 key=CONF_END_MARGIN,
@@ -1775,8 +1813,9 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         """
         Return every known length for this track, cached per recognised track.
 
-        The library is asked first. A record it does not know is looked up at
-        Apple by the id Shazam sent along, which names the exact recording.
+        The library is asked first. When *Look up the length on Apple* is on and
+        the library does not know the record, Apple's catalogue is asked by the
+        id Shazam sent along, which names the exact recording.
         """
         if result.identity in self._duration_cache:
             return self._duration_cache[result.identity] or []
@@ -1797,32 +1836,74 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
                     if (duration := getattr(track, "duration", None)) and float(duration) > 1.0
                 }
             )
-        if not lengths and result.apple_music_id:
-            try:
-                length = await self._apple_track_length(result.apple_music_id)
-            except Exception as err:  # noqa: BLE001 - Apple may be unreachable or answer junk
-                self.logger.debug("Could not ask Apple for the length of %s: %s", result.title, err)
-                # not cached, so the next answer for this track asks again
+        if not lengths and result.apple_music_id and self._apple_length_enabled():
+            answered, length = await self._apple_track_length(result)
+            if not answered:
+                # The host failed or is being left alone: nothing to cache, ask again later.
                 return lengths
-            if length:
-                lengths = [length]
+            lengths = [length] if length is not None else []
+            self._duration_cache[result.identity] = lengths
+            return lengths
         self._duration_cache[result.identity] = lengths
         return lengths
 
-    async def _apple_track_length(self, apple_music_id: str) -> float | None:
-        """Return the length of a recording from Apple's catalogue lookup."""
+    def _apple_length_enabled(self) -> bool:
+        """Return whether the length of an unknown record may be asked of Apple."""
+        return bool(self.get_config_value(CONF_APPLE_LENGTH, DEFAULT_APPLE_LENGTH))
+
+    def _apple_retry_seconds(self) -> float:
+        """Return how long to leave Apple alone after a failed request."""
+        try:
+            value = float(
+                self.get_config_value(CONF_APPLE_RETRY, APPLE_RETRY_SECONDS) or APPLE_RETRY_SECONDS
+            )
+        except TypeError, ValueError:
+            return APPLE_RETRY_SECONDS
+        return max(float(MIN_APPLE_RETRY_SECONDS), min(value, float(MAX_APPLE_RETRY_SECONDS)))
+
+    async def _apple_track_length(self, result: Recognition) -> tuple[bool, float | None]:
+        """
+        Return the length of a recording from Apple's catalogue lookup.
+
+        A recording the library does not know is asked of the storefront Shazam
+        answered from, one request per track. The first element of the result
+        says whether Apple actually answered: a failure (the host is unreachable
+        or answers junk) is *not* cached but holds off every further request for
+        a while, so a dead host is not asked once per track, whereas an empty
+        answer is a legitimate "Apple does not carry it" and is cached.
+        """
+        now = time.monotonic()
+        if now < self._apple_down_until:
+            return False, None
         # The id belongs to the storefront Shazam was asked in; another one may not carry it.
         params = {
-            "id": apple_music_id,
+            "id": result.apple_music_id,
             "country": getattr(self._shazam, "endpoint_country", None) or "GB",
         }
-        async with (
-            asyncio.timeout(APPLE_LOOKUP_TIMEOUT),
-            self.mass.http_session.get(APPLE_LOOKUP_URL, params=params) as response,
-        ):
-            response.raise_for_status()
-            # Apple labels the JSON as text/javascript
-            return parse_track_length(await response.json(content_type=None))
+        try:
+            async with (
+                asyncio.timeout(APPLE_LOOKUP_TIMEOUT),
+                self.mass.http_session.get(APPLE_LOOKUP_URL, params=params) as response,
+            ):
+                response.raise_for_status()
+                # Apple labels the JSON as text/javascript, so the decoder cannot trust it.
+                payload = await response.json(content_type=None)
+        except Exception as err:  # noqa: BLE001 - Apple may be unreachable or answer junk
+            retry = self._apple_retry_seconds()
+            self._apple_down_until = now + retry
+            self.logger.debug(
+                "Could not ask Apple for the length of %s: %s (not asking again for %.0fs)",
+                result.title,
+                err,
+                retry,
+            )
+            return False, None
+        length = parse_track_length(payload)
+        # Mirror the library's >1 s guard: a junk or zero-fragment answer must not arm
+        # the track immediately and pin the cadence to the quick interval.
+        if length is None or length <= 1.0:
+            return True, None
+        return True, length
 
     def _has_memory_for_speech(self, session_id: str) -> bool:
         """
@@ -2189,11 +2270,14 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         album = result.album
         if state.label:
             album = f"{album} · {state.label}" if album else state.label
+        image_url = result.artwork_url
+        if image_url and bool(self.get_config_value(CONF_APPLE_ARTWORK, DEFAULT_APPLE_ARTWORK)):
+            image_url = full_size_artwork_url(image_url)
         metadata = StreamMetadata(
             title=result.title,
             artist=result.artist,
             album=album,
-            image_url=result.artwork_url,
+            image_url=image_url,
             uri=result.shazam_url,
             elapsed_time=elapsed,
             elapsed_time_last_updated=updated,

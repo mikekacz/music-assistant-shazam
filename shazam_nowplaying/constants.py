@@ -40,6 +40,9 @@ CONF_ANNOUNCE_CHIME_URL: Final[str] = "announce_chime_url"
 CONF_ANNOUNCE_REPEAT: Final[str] = "announce_repeat"
 CONF_ANNOUNCE_REPEAT_INTERVAL: Final[str] = "announce_repeat_seconds"
 CONF_ANNOUNCE_REPEAT_MAX: Final[str] = "announce_repeat_max"
+CONF_APPLE_ARTWORK: Final[str] = "apple_artwork"
+CONF_APPLE_LENGTH: Final[str] = "apple_track_length"
+CONF_APPLE_RETRY: Final[str] = "apple_retry_seconds"
 
 # Seconds between two recognitions. Shazam throttles bursts: the first request
 # answers in ~1.5 s, a rapid second one can be retried for a minute.
@@ -62,10 +65,24 @@ MIN_SILENCE_DBFS: Final[int] = -80
 MAX_SILENCE_DBFS: Final[int] = 0
 
 # Apple's public catalogue lookup, which knows the length of the recording Shazam matched.
+# Off by default: enabling it makes a second outbound host per unknown track.
 APPLE_LOOKUP_URL: Final[str] = "https://itunes.apple.com/lookup"
 # Seconds Apple gets to answer with a track length. The recognition loop waits
 # for it, and the next answer for the same track asks again after a failure.
 APPLE_LOOKUP_TIMEOUT: Final[float] = 5.0
+# While Apple is failing, do not ask again for this many seconds. A dead host is
+# retried per track otherwise, and each attempt costs up to the timeout above.
+APPLE_RETRY_SECONDS: Final[float] = 120.0
+MIN_APPLE_RETRY_SECONDS: Final[int] = 30
+MAX_APPLE_RETRY_SECONDS: Final[int] = 900
+
+# Ask Apple for the artwork at full size instead of the 400x400 Shazam links.
+# Off by default: better covers cost a larger download per track.
+DEFAULT_APPLE_ARTWORK: Final[bool] = False
+
+# Ask Apple for the length of a track the library does not know. Off by default:
+# it is a second outbound host, and the fixed arm position covers the gap.
+DEFAULT_APPLE_LENGTH: Final[bool] = False
 
 # How many identical answers in a row decide that a track is really playing.
 # One reports the first answer; two costs an interval but rejects a false match.

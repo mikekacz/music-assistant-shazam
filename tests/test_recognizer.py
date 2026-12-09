@@ -15,6 +15,7 @@ from shazam_nowplaying.recognizer import (
     WINDOW_SECONDS,
     PcmRing,
     downconvert_to_s16,
+    full_size_artwork_url,
     identify,
     parse_result,
     parse_track_length,
@@ -161,34 +162,49 @@ def test_parse_reads_the_typed_model() -> None:
             "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/800x800bb.png",
             "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200bb.png",
         ),
-        ("https://example.test/400x400cc.jpg", "https://example.test/400x400cc.jpg"),
+        # a URL that already asks for the full size is unchanged
+        (
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg",
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg",
+        ),
     ],
 )
-def test_parse_asks_apple_for_larger_artwork(linked: str, expected: str) -> None:
-    """Apple artwork is asked for at 1200x1200; other URLs are left alone."""
+def test_full_size_artwork_asks_apple_for_a_large_cover(linked: str, expected: str) -> None:
+    """Apple artwork is asked for at 1200x1200; the helper is idempotent."""
+    assert full_size_artwork_url(linked) == expected
+
+
+@pytest.mark.parametrize(
+    "untouched",
+    [
+        # not Apple's artwork CDN
+        "https://example.test/400x400cc.jpg",
+        # the host must match, not merely appear somewhere in the URL
+        "https://example.test/?ref=mzstatic.com/400x400cc.jpg",
+        # a query string is left alone rather than mangled
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/x.png/400x400cc.jpg?foo=1",
+        # no trailing size to replace
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/x.png",
+    ],
+)
+def test_full_size_artwork_leaves_other_urls_alone(untouched: str) -> None:
+    """Only a plain mzstatic URL with a trailing size is rewritten."""
+    assert full_size_artwork_url(untouched) == untouched
+
+
+def test_parse_returns_the_artwork_url_unscaled() -> None:
+    """The recogniser reports the URL Shazam linked; the provider decides to upsize."""
     payload = _payload()
-    payload["track"]["images"] = {"coverarthq": linked}
+    payload["track"]["images"] = {
+        "coverarthq": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg"
+    }
 
     result = parse_result(payload)
 
     assert result is not None
-    assert result.artwork_url == expected
-
-
-def test_parse_asks_apple_for_larger_artwork_on_the_typed_model() -> None:
-    """The typed model's cover goes through the same upsizing."""
-    track = SimpleNamespace(
-        title="Song",
-        subtitle="Artist",
-        photo_url="https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg",
-    )
-
-    result = parse_result({"matches": [{"id": "1"}], "track": track})
-
-    assert result is not None
     assert (
         result.artwork_url
-        == "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg"
+        == "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg"
     )
 
 
