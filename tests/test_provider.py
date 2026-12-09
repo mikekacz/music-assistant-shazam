@@ -19,7 +19,7 @@ import time
 from array import array
 from collections import deque
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -94,6 +94,7 @@ class FakeMass:
         self.players: Any = MagicMock()
         self.streams = MagicMock()
         self.music = MagicMock()
+        self.http_session: Any = MagicMock()
         self.music.get_library_item_by_prov_id = AsyncMock(
             return_value=SimpleNamespace(name="Radio Freccia")
         )
@@ -974,6 +975,96 @@ def test_nothing_playing_backs_off_until_the_audio_returns() -> None:
 
     state.idle = False
     assert provider._interval_for(state, None) == pytest.approx(25.0)
+
+
+class FakeAppleSession:
+    """The HTTP session of the server, answering Apple's catalogue lookup from a script."""
+
+    def __init__(self, answer: Any) -> None:
+        """Keep the answer, or the error to raise, and a log of the requests."""
+        self.answer = answer
+        self.requests: list[tuple[str, dict[str, str]]] = []
+
+    def get(self, url: str, params: dict[str, str]) -> Self:
+        """Record the request; the session itself stands in for the response."""
+        self.requests.append((url, params))
+        return self
+
+    async def __aenter__(self) -> Self:
+        """Open the response, or fail the way an unreachable host does."""
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        """Close the response."""
+
+    def raise_for_status(self) -> None:
+        """Accept the response."""
+
+    async def json(self, content_type: str | None = "application/json") -> Any:
+        """Return the scripted body; Apple's content type is not JSON."""
+        assert content_type is None
+        return self.answer
+
+
+async def test_track_length_falls_back_to_apple() -> None:
+    """A record the library does not know gets its length from Apple, once."""
+    mass = FakeMass()
+    mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
+    session = FakeAppleSession({"results": [{"trackTimeMillis": 387213}]})
+    mass.http_session = session
+    provider = _provider(mass)
+    provider._shazam = SimpleNamespace(endpoint_country="PL")
+    result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id="1097861770")
+
+    assert await provider._track_candidates(result) == [pytest.approx(387.213)]
+    assert await provider._track_candidates(result) == [pytest.approx(387.213)]
+
+    # the id is only valid in the storefront Shazam answered from
+    assert session.requests == [
+        ("https://itunes.apple.com/lookup", {"id": "1097861770", "country": "PL"})
+    ]
+
+
+async def test_library_length_is_not_asked_of_apple() -> None:
+    """A length the library knows is used as it is, and an answer without an id asks nobody."""
+    mass = FakeMass()
+    mass.music.search = AsyncMock(
+        return_value=SimpleNamespace(tracks=[SimpleNamespace(duration=200)])
+    )
+    session = FakeAppleSession({"results": [{"trackTimeMillis": 387213}]})
+    mass.http_session = session
+    provider = _provider(mass)
+    known = Recognition(title="Move On Up", artist="Curtis Mayfield", apple_music_id="1")
+    assert await provider._track_candidates(known) == [200.0]
+
+    mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
+    assert await provider._track_candidates(Recognition(title="Song", artist="Artist")) == []
+    assert session.requests == []
+
+
+async def test_apple_failure_is_asked_again() -> None:
+    """An unreachable Apple leaves the length unknown without caching the failure."""
+    mass = FakeMass()
+    mass.music.search = AsyncMock(return_value=SimpleNamespace(tracks=[]))
+    session = FakeAppleSession(TimeoutError())
+    mass.http_session = session
+    provider = _provider(mass)
+    result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id="1097861770")
+
+    assert await provider._track_candidates(result) == []
+
+    session.answer = {"results": [{"trackTimeMillis": 387213}]}
+    assert await provider._track_candidates(result) == [pytest.approx(387.213)]
+    assert len(session.requests) == 2
+
+    # an id the storefront does not carry is an answer, and it is kept
+    other = Recognition(title="Dreams", artist="Fleetwood Mac", apple_music_id="2")
+    session.answer = {"resultCount": 0, "results": []}
+    assert await provider._track_candidates(other) == []
+    assert await provider._track_candidates(other) == []
+    assert len(session.requests) == 3
 
 
 def test_speech_mid_track_is_ignored() -> None:

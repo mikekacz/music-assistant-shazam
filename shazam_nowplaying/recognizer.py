@@ -44,6 +44,8 @@ class Recognition:
     artwork_url: str | None = None
     shazam_id: str | None = None
     shazam_url: str | None = None
+    # Apple Music's id of the matched recording, in the storefront Shazam was asked in.
+    apple_music_id: str | None = None
     # Offset of the matched window inside the reference track, in seconds.
     offset_seconds: float | None = None
     # Time/pitch skew of the match; a wrong answer tends to carry a larger one.
@@ -245,6 +247,14 @@ def _album_from_sections(sections: Any) -> str | None:
     return None
 
 
+def _apple_music_id_from_track(track: Any) -> str | None:
+    """Return the Apple Music id of the recording, which most answers carry."""
+    for action in _get(_get(track, "hub"), "actions") or []:
+        if _get(action, "type") == "applemusicplay" and _get(action, "id"):
+            return str(_get(action, "id"))
+    return None
+
+
 def _get(container: Any, key: str) -> Any:
     """Read a field from a pydantic model or a plain dict."""
     if container is None:
@@ -282,9 +292,24 @@ def parse_result(result: Any) -> Recognition | None:
             str(_get(track, "shazam_url") or "").strip()
             or (f"https://www.shazam.com/track/{shazam_key}" if shazam_key is not None else None)
         ),
+        apple_music_id=_apple_music_id_from_track(track),
         offset_seconds=float(offset) if offset is not None else None,
         skew=float(skew) if skew is not None else None,
     )
+
+
+def parse_track_length(lookup: Any) -> float | None:
+    """
+    Return the length in seconds from an answer of Apple's catalogue lookup.
+
+    :param lookup: The decoded JSON of Apple's catalogue lookup for one track id.
+    """
+    results = lookup.get("results") if isinstance(lookup, dict) else None
+    for item in results if isinstance(results, list) else []:
+        millis = item.get("trackTimeMillis") if isinstance(item, dict) else None
+        if isinstance(millis, int | float) and millis > 0:
+            return millis / 1000.0
+    return None
 
 
 async def identify(

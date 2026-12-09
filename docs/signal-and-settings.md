@@ -243,7 +243,12 @@ recognised title and artist:
   keeps them all and picks the **shortest one that still contains the current offset**, because
   the offset cannot sit past the end of the recording that is playing. That is what stops a
   9-minute track from being timed as its 3-minute single.
-- A record that is **not in the library at all** gets no length; the provider falls back to
+- A record that is **not in the library at all** is looked up at Apple. Most Shazam answers carry
+  the Apple Music id of the matched recording, and Apple's public catalogue lookup
+  (`itunes.apple.com/lookup`, no account or key) returns its length. That is one request per
+  track, with a 5 s timeout; the id is only valid in the storefront Shazam answered from, so the
+  lookup names the same country. A failed request is tried again at the next answer for the track.
+- A recording Apple does not carry has no id, and gets no length; the provider falls back to
   `arm_offset_seconds`.
 
 ### 6.2 Catalogue variants
@@ -479,8 +484,8 @@ cleared.
 
 ## 11. Known limits
 
-- **A track not in the library** gets no length, so only `arm_offset_seconds` applies and the
-  quiet phase is guesswork.
+- **A track neither the library nor Apple knows** gets no length, so only `arm_offset_seconds`
+  applies and the quiet phase is guesswork.
 - **Side-end events cannot see a physical side change.** A run-out and a silent intro of a
   just-flipped side look identical; the episode continues until music, a source switch or the
   repeat cap. An MA/provider restart loses the current `side_id` and index; HA can fall back to

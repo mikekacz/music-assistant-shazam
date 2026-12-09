@@ -61,6 +61,12 @@ DEFAULT_SILENCE_DBFS: Final[int] = -45
 MIN_SILENCE_DBFS: Final[int] = -80
 MAX_SILENCE_DBFS: Final[int] = 0
 
+# Apple's public catalogue lookup, which knows the length of the recording Shazam matched.
+APPLE_LOOKUP_URL: Final[str] = "https://itunes.apple.com/lookup"
+# Seconds Apple gets to answer with a track length. The recognition loop waits
+# for it, and the next answer for the same track asks again after a failure.
+APPLE_LOOKUP_TIMEOUT: Final[float] = 5.0
+
 # How many identical answers in a row decide that a track is really playing.
 # One reports the first answer; two costs an interval but rejects a false match.
 DEFAULT_CONSENSUS: Final[int] = 1

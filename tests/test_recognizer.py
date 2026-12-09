@@ -17,6 +17,7 @@ from shazam_nowplaying.recognizer import (
     downconvert_to_s16,
     identify,
     parse_result,
+    parse_track_length,
     pcm_rms_dbfs,
     to_wav_bytes,
 )
@@ -295,3 +296,48 @@ def test_downconvert_rejects_an_unknown_width() -> None:
     """A width Shazam cannot represent is an error, not silent corruption."""
     with pytest.raises(ValueError, match="sample width"):
         downconvert_to_s16(b"\x00" * 4, 8, float_samples=False)
+
+
+def _apple_music_id(payload: dict[str, Any]) -> str | None:
+    """Return the Apple Music id a payload parses to."""
+    result = parse_result(payload)
+    assert result is not None
+    return result.apple_music_id
+
+
+def test_parse_reads_the_apple_music_id() -> None:
+    """The id Apple knows the recording by is kept; an answer without one parses too."""
+    payload = _payload()
+    assert _apple_music_id(payload) is None
+
+    payload["track"]["hub"] = {
+        "type": "APPLEMUSIC",
+        "actions": [
+            {"name": "apple", "type": "applemusicplay", "id": "1097861770"},
+            {"name": "apple", "type": "uri", "uri": "https://example.test/preview.m4a"},
+        ],
+    }
+    assert _apple_music_id(payload) == "1097861770"
+
+    # a recording Apple does not stream has a hub without actions
+    payload["track"]["hub"] = {"type": "APPLEMUSIC", "options": []}
+    assert _apple_music_id(payload) is None
+
+
+@pytest.mark.parametrize(
+    ("lookup", "expected"),
+    [
+        ({"resultCount": 1, "results": [{"kind": "song", "trackTimeMillis": 387213}]}, 387.213),
+        # an id the storefront does not carry
+        ({"resultCount": 0, "results": []}, None),
+        # an album or an artist has no length
+        ({"resultCount": 1, "results": [{"wrapperType": "collection"}]}, None),
+        ({"resultCount": 1, "results": [{"trackTimeMillis": 0}]}, None),
+        ({"results": None}, None),
+        ([], None),
+        (None, None),
+    ],
+)
+def test_parse_track_length(lookup: Any, expected: float | None) -> None:
+    """The length comes from the first result that has one, in seconds."""
+    assert parse_track_length(lookup) == expected

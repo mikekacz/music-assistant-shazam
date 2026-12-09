@@ -39,6 +39,8 @@ from .constants import (
     ANNOUNCE_REASON_GAP,
     ANNOUNCE_REASON_GAP_LONG,
     ANNOUNCE_REASON_REPEAT,
+    APPLE_LOOKUP_TIMEOUT,
+    APPLE_LOOKUP_URL,
     CONF_ANNOUNCE,
     CONF_ANNOUNCE_AFTER,
     CONF_ANNOUNCE_CHIME_URL,
@@ -162,6 +164,7 @@ from .recognizer import (
     Recognition,
     downconvert_to_s16,
     identify,
+    parse_track_length,
     pcm_rms_dbfs,
     to_wav_bytes,
 )
@@ -1769,7 +1772,12 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         return max(candidates) if candidates else keep
 
     async def _track_candidates(self, result: Recognition) -> list[float]:
-        """Return every library length for this track, cached per recognised track."""
+        """
+        Return every known length for this track, cached per recognised track.
+
+        The library is asked first. A record it does not know is looked up at
+        Apple by the id Shazam sent along, which names the exact recording.
+        """
         if result.identity in self._duration_cache:
             return self._duration_cache[result.identity] or []
         lengths: list[float] = []
@@ -1789,8 +1797,32 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
                     if (duration := getattr(track, "duration", None)) and float(duration) > 1.0
                 }
             )
+        if not lengths and result.apple_music_id:
+            try:
+                length = await self._apple_track_length(result.apple_music_id)
+            except Exception as err:  # noqa: BLE001 - Apple may be unreachable or answer junk
+                self.logger.debug("Could not ask Apple for the length of %s: %s", result.title, err)
+                # not cached, so the next answer for this track asks again
+                return lengths
+            if length:
+                lengths = [length]
         self._duration_cache[result.identity] = lengths
         return lengths
+
+    async def _apple_track_length(self, apple_music_id: str) -> float | None:
+        """Return the length of a recording from Apple's catalogue lookup."""
+        # The id belongs to the storefront Shazam was asked in; another one may not carry it.
+        params = {
+            "id": apple_music_id,
+            "country": getattr(self._shazam, "endpoint_country", None) or "GB",
+        }
+        async with (
+            asyncio.timeout(APPLE_LOOKUP_TIMEOUT),
+            self.mass.http_session.get(APPLE_LOOKUP_URL, params=params) as response,
+        ):
+            response.raise_for_status()
+            # Apple labels the JSON as text/javascript
+            return parse_track_length(await response.json(content_type=None))
 
     def _has_memory_for_speech(self, session_id: str) -> bool:
         """
