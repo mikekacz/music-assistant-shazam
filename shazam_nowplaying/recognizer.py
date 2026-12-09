@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import wave
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +28,10 @@ RING_SECONDS = 15.0
 _S16_FULL_SCALE = 32768.0
 # Subsampling stride for the RMS estimate: a gate does not need every sample.
 _RMS_STRIDE = 4
+# The size Apple's artwork server is asked for; it never upscales past the original.
+_ARTWORK_SIZE = 1200
+# The trailing size of an Apple artwork URL, as in ".../400x400cc.jpg".
+_APPLE_ARTWORK_SIZE = re.compile(r"/\d+x\d+(?=[a-z]*\.[a-z]+$)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,14 +203,21 @@ def _artwork_from_track(track: Any) -> str | None:
     for key in ("photo_url", "artwork_url"):
         value = _get(track, key)
         if value:
-            return str(value).strip() or None
+            return _full_size_artwork(str(value).strip()) or None
     images = _get(track, "images")
     if isinstance(images, dict):
         for key in ("coverarthq", "coverart", "background"):
             value = images.get(key)
             if value:
-                return str(value).strip() or None
+                return _full_size_artwork(str(value).strip()) or None
     return None
+
+
+def _full_size_artwork(url: str) -> str:
+    """Ask Apple for a large cover instead of the 400x400 one Shazam links."""
+    if "mzstatic.com" not in url:
+        return url
+    return _APPLE_ARTWORK_SIZE.sub(f"/{_ARTWORK_SIZE}x{_ARTWORK_SIZE}", url)
 
 
 def _album_from_sections(sections: Any) -> str | None:

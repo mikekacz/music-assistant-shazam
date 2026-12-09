@@ -149,6 +149,48 @@ def test_parse_reads_the_typed_model() -> None:
     assert result.artwork_url == "https://example.test/typed.jpg"
 
 
+@pytest.mark.parametrize(
+    ("linked", "expected"),
+    [
+        (
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg",
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg",
+        ),
+        (
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/800x800bb.png",
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200bb.png",
+        ),
+        ("https://example.test/400x400cc.jpg", "https://example.test/400x400cc.jpg"),
+    ],
+)
+def test_parse_asks_apple_for_larger_artwork(linked: str, expected: str) -> None:
+    """Apple artwork is asked for at 1200x1200; other URLs are left alone."""
+    payload = _payload()
+    payload["track"]["images"] = {"coverarthq": linked}
+
+    result = parse_result(payload)
+
+    assert result is not None
+    assert result.artwork_url == expected
+
+
+def test_parse_asks_apple_for_larger_artwork_on_the_typed_model() -> None:
+    """The typed model's cover goes through the same upsizing."""
+    track = SimpleNamespace(
+        title="Song",
+        subtitle="Artist",
+        photo_url="https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/400x400cc.jpg",
+    )
+
+    result = parse_result({"matches": [{"id": "1"}], "track": track})
+
+    assert result is not None
+    assert (
+        result.artwork_url
+        == "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/ab/cd/x.jpg/1200x1200cc.jpg"
+    )
+
+
 @pytest.mark.parametrize("answer", [{}, {"track": None}, {"track": {"title": ""}}])
 def test_parse_returns_none_without_a_track(answer: dict[str, Any]) -> None:
     """No match, an empty title and a missing track all mean nothing to report."""
