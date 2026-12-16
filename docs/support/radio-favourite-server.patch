@@ -1,0 +1,336 @@
+diff --git a/music_assistant/controllers/players/playback.py b/music_assistant/controllers/players/playback.py
+index fc921e5..170c0ad 100644
+--- a/music_assistant/controllers/players/playback.py
++++ b/music_assistant/controllers/players/playback.py
+@@ -56,6 +56,7 @@ if TYPE_CHECKING:
+     from music_assistant_models.media_items import MediaItemType
+     from music_assistant_models.player import OutputProtocol
+     from music_assistant_models.player_queue import PlayerQueue
++    from music_assistant_models.streamdetails import StreamMetadata
+ 
+     from music_assistant.models.player_protocol import PlayerProtocol
+ 
+@@ -1202,24 +1203,23 @@ class PlaybackMixin(_PlayerControllerBase):
+             # any other media item than a radio station is the item itself
+             if current_item.media_item.media_type != MediaType.RADIO:
+                 return current_item.media_item
+-            # if we're playing a radio station, try to resolve the currently playing track
+-            if not (
+-                (streamdetails := current_item.streamdetails)
+-                and (stream_title := streamdetails.stream_title)
+-                and " - " in stream_title
+-            ):
+-                # no stream title available, so we can't resolve the track
+-                # this can happen if the radio station does not provide metadata
+-                # or there's a commercial break
+-                # Possible future improvement could be to actually detect the song with a
+-                # shazam-like approach.
++            if (streamdetails := current_item.streamdetails) is None:
+                 return None
+-            # send the streamtitle into a global search query
+-            search_artist, search_title_title = stream_title.split(" - ", 1)
+-            # strip off any additional comments in the title (such as from Radio Paradise)
+-            search_title_title = search_title_title.split(" | ")[0].strip()
+-            return await self.mass.music.get_track_by_name(
+-                search_title_title, search_artist, library_only=library_only
++            # the station's own stream title ("Artist - Title") comes first
++            if (stream_title := streamdetails.stream_title) and " - " in stream_title:
++                search_artist, search_title = stream_title.split(" - ", 1)
++                # strip off any additional comments in the title (such as from Radio Paradise)
++                search_title = search_title.split(" | ")[0].strip()
++                if track := await self.mass.music.get_track_by_name(
++                    search_title, search_artist, library_only=library_only
++                ):
++                    return track
++            # a station that sends no title, or names a track the search does not find:
++            # use what an analysis provider recognised in the stream (the metadata the
++            # player already shows), which also finds the song on a station we recognise
++            stream_metadata = self.mass.streams.audio_analysis.shown_stream_metadata(streamdetails)
++            return await self._resolve_track_from_stream_metadata(
++                stream_metadata, library_only=library_only
+             )
+         # handle other source active using the current_media with uri
+         if not player.active_source or not (current_media := player.current_media):
+@@ -1232,6 +1232,17 @@ class PlaybackMixin(_PlayerControllerBase):
+         )
+         if item and item.media_type != MediaType.RADIO:
+             return item
++        # a live source whose audio analysis recognised a track may carry its link
++        if (
++            (session := self.audio_sources.get(player.player_id)) is not None
++            and session.stream_metadata is not None
++            and (
++                track := await self._resolve_track_from_stream_metadata(
++                    session.stream_metadata, library_only=library_only
++                )
++            )
++        ):
++            return track
+         # fallback to search based on artist and title (and album if available),
+         # which also finds the song that plays on a radio stream
+         if (
+@@ -1250,6 +1261,29 @@ class PlaybackMixin(_PlayerControllerBase):
+         # a radio station whose song is unknown is still the item that plays
+         return item
+ 
++    async def _resolve_track_from_stream_metadata(
++        self, stream_metadata: StreamMetadata | None, *, library_only: bool = False
++    ) -> Track | None:
++        """
++        Return the track an analysis provider recognised in a live stream, if it can be told.
++
++        :param stream_metadata: What the stream plays, as the player shows it.
++        :param library_only: Look up a track by uri or name in the library only.
++        """
++        if stream_metadata is None or not stream_metadata.title:
++            return None
++        # prefer a track link supplied by the provider, so the exact item is resolved
++        if stream_metadata.uri:
++            item = await self._get_item_by_uri(stream_metadata.uri, library_only)
++            if isinstance(item, Track):
++                return item
++        return await self.mass.music.get_track_by_name(
++            stream_metadata.title,
++            stream_metadata.artist,
++            stream_metadata.album,
++            library_only=library_only,
++        )
++
+     async def _get_item_by_uri(self, uri: str, library_only: bool) -> MediaItemType | None:
+         """
+         Return the media item a uri reported by a player points to, if it can be resolved.
+diff --git a/music_assistant/models/audio_analysis_provider.py b/music_assistant/models/audio_analysis_provider.py
+index c89e9db..bdbb681 100644
+--- a/music_assistant/models/audio_analysis_provider.py
++++ b/music_assistant/models/audio_analysis_provider.py
+@@ -308,6 +308,10 @@ class AudioAnalysisProvider(Provider):
+         audio it was recognised in. It is shown until replaced or the session ends, and never
+         stored.
+ 
++        A recogniser that can link the track it recognised may set ``StreamMetadata.uri`` to
++        a Music Assistant item uri, such as ``apple_music://track/<id>``. Consumers can then
++        resolve the exact track before falling back to a search by title and artist.
++
+         Returns whether the report is accepted. On False (the stream has metadata of its own,
+         the session is gone, or this provider no longer takes part) stop recognising for this
+         session.
+diff --git a/music_assistant/models/player_state.py b/music_assistant/models/player_state.py
+index 147ff97..d206e94 100644
+--- a/music_assistant/models/player_state.py
++++ b/music_assistant/models/player_state.py
+@@ -627,9 +627,7 @@ def queue_item_media(
+             media_type=queue_item.media_type,
+             title=stream_metadata.title or queue_item.name,
+             artist=stream_metadata.artist,
+-            album=stream_metadata.album
+-            or _description_line(stream_metadata.description)
+-            or queue_item.name,
++            album=_stream_album_line(stream_metadata) or queue_item.name,
+             image_url=image_url,
+             duration=stream_metadata.duration or queue_item.duration,
+             source_id=queue.queue_id,
+@@ -1325,7 +1323,7 @@ def _session_media(
+         media_type=MediaType.AUDIO_SOURCE,
+         title=_session_title(session),
+         artist=_session_artist(session, inputs.session_owner_name),
+-        album=(metadata.album or _description_line(metadata.description)) if metadata else None,
++        album=_stream_album_line(metadata) if metadata else None,
+         image_url=image_url,
+         palette=_resolved_palette(inputs, image_url),
+         duration=metadata.duration if metadata else None,
+@@ -1580,3 +1578,11 @@ def _description_line(description: str | None) -> str | None:
+     if line is None or len(line) <= DESCRIPTION_ALBUM_MAX_LENGTH:
+         return line
+     return f"{line[: DESCRIPTION_ALBUM_MAX_LENGTH - 1].rstrip()}…"
++
++
++def _stream_album_line(stream_metadata: StreamMetadata) -> str | None:
++    """Return the album line of a stream, with its description (e.g. source name) beside it."""
++    description = _description_line(stream_metadata.description)
++    if stream_metadata.album and description:
++        return f"{stream_metadata.album} · {description}"
++    return stream_metadata.album or description
+diff --git a/tests/controllers/players/test_player_controller.py b/tests/controllers/players/test_player_controller.py
+index 081292b..87ffea2 100644
+--- a/tests/controllers/players/test_player_controller.py
++++ b/tests/controllers/players/test_player_controller.py
+@@ -61,6 +61,7 @@ from music_assistant_models.media_items import (
+ from music_assistant_models.player import PlayerMedia, PlayerSource
+ from music_assistant_models.player_control import PlayerControl
+ from music_assistant_models.player_queue import PlayerQueue
++from music_assistant_models.streamdetails import StreamMetadata
+ 
+ from music_assistant.constants import (
+     ATTR_ANNOUNCEMENT_IN_PROGRESS,
+@@ -5050,6 +5051,7 @@ def _search_tracks(mock_mass: MagicMock, *tracks: Track) -> AsyncMock:
+     mock_mass.music.get_track_by_name = music.get_track_by_name
+     mock_mass.music.tracks.get_visible_library_item_by_prov_id = AsyncMock(return_value=None)
+     mock_mass.music.add_item_to_favorites = AsyncMock()
++    mock_mass.streams.audio_analysis.shown_stream_metadata = MagicMock(return_value=None)
+     search: AsyncMock = music.mass.music.search
+     return search
+ 
+@@ -5149,6 +5151,58 @@ class TestGetCurrentlyPlayingTrack:
+         assert await self._get(mock_mass, MagicMock(), _queue(_radio(), stream_title)) is None
+         search.assert_not_awaited()
+ 
++    async def test_radio_song_recognised_by_analysis(self, mock_mass: MagicMock) -> None:
++        """A radio station that sends no title is resolved from what its analysis recognised."""
++        track = _track()
++        search = _search_tracks(mock_mass, track)
++        mock_mass.streams.audio_analysis.shown_stream_metadata.return_value = StreamMetadata(
++            title="Title", artist="Artist"
++        )
++
++        result = await self._get(mock_mass, MagicMock(), _queue(_radio(), None))
++
++        assert result == track
++        search.assert_awaited_once_with(
++            search_query="Artist - Title", media_types=[MediaType.TRACK], providers=None
++        )
++
++    @pytest.mark.parametrize("library_only", [False, True])
++    async def test_radio_song_recognised_with_track_uri(
++        self, mock_mass: MagicMock, library_only: bool
++    ) -> None:
++        """A track link from the analysis provider resolves the exact track, not a name search."""
++        track = _track("123", "apple_music")
++        search = _search_tracks(mock_mass)
++        mock_mass.music.get_item = AsyncMock(return_value=track)
++        mock_mass.music.tracks.get_visible_library_item_by_prov_id = AsyncMock(return_value=track)
++        mock_mass.streams.audio_analysis.shown_stream_metadata.return_value = StreamMetadata(
++            title="Title", artist="Artist", album="Album", uri="apple_music://track/123"
++        )
++
++        result = await self._get(
++            mock_mass,
++            MagicMock(),
++            _queue(_radio(), None),
++            library_only=library_only,
++        )
++
++        assert result == track
++        search.assert_not_awaited()
++        if library_only:
++            # once to resolve the track link, once to read its favorite state from the library
++            assert mock_mass.music.tracks.get_visible_library_item_by_prov_id.await_count == 2
++            mock_mass.music.tracks.get_visible_library_item_by_prov_id.assert_awaited_with(
++                "123", "apple_music"
++            )
++            mock_mass.music.get_item.assert_not_awaited()
++        else:
++            mock_mass.music.get_item.assert_awaited_once_with(
++                MediaType.TRACK, "123", "apple_music", allow_update_metadata=False
++            )
++            mock_mass.music.tracks.get_visible_library_item_by_prov_id.assert_awaited_once_with(
++                "123", "apple_music"
++            )
++
+     async def test_radio_song_not_found(self, mock_mass: MagicMock) -> None:
+         """A song that matches no track plays no known track."""
+         _search_tracks(mock_mass)
+@@ -5192,6 +5246,42 @@ class TestGetCurrentlyPlayingTrack:
+             search_query="Artist - Title", media_types=[MediaType.TRACK], providers=["library"]
+         )
+ 
++    async def test_live_source_recognised_with_track_uri(self, mock_mass: MagicMock) -> None:
++        """A live source recognised by an analysis provider resolves the track it links."""
++        controller = _controller(mock_mass)
++        track = _track("456", "apple_music")
++        search = _search_tracks(mock_mass)
++        mock_mass.music.get_item = AsyncMock(return_value=track)
++        controller.audio_sources = MagicMock()
++        controller.audio_sources.get = MagicMock(
++            return_value=SimpleNamespace(
++                stream_metadata=StreamMetadata(
++                    title="Title",
++                    artist="Artist",
++                    uri="apple_music://track/456",
++                )
++            )
++        )
++        player = _other_source(
++            PlayerMedia(
++                uri="sendspin://audio_source/turntable",
++                media_type=MediaType.AUDIO_SOURCE,
++                title="Title",
++                artist="Artist",
++            )
++        )
++        with (
++            patch.object(controller, "_get_player_with_redirect", return_value=player),
++            patch.object(controller, "get_active_queue", return_value=None),
++        ):
++            result = await controller.get_currently_playing_track("player1")
++
++        assert result == track
++        search.assert_not_awaited()
++        mock_mass.music.get_item.assert_awaited_once_with(
++            MediaType.TRACK, "456", "apple_music", allow_update_metadata=False
++        )
++
+     @pytest.mark.parametrize("library_only", [True, False])
+     async def test_radio_stream_song(self, mock_mass: MagicMock, library_only: bool) -> None:
+         """The song a player reports for a radio stream it plays itself is looked up by name."""
+@@ -5246,6 +5336,18 @@ class TestAddCurrentlyPlayingToFavoritesResolution:
+             search_query="Artist - Title", media_types=[MediaType.TRACK], providers=None
+         )
+ 
++    async def test_radio_song_recognised_by_analysis(self, mock_mass: MagicMock) -> None:
++        """A recognised song on a station that sends no title is added, not the station."""
++        track = _track()
++        _search_tracks(mock_mass, track)
++        mock_mass.streams.audio_analysis.shown_stream_metadata.return_value = StreamMetadata(
++            title="Title", artist="Artist"
++        )
++
++        await self._add(mock_mass, MagicMock(), _queue(_radio(), None))
++
++        mock_mass.music.add_item_to_favorites.assert_awaited_once_with(track)
++
+     @pytest.mark.parametrize("stream_title", [None, "Artist - Title"])
+     async def test_radio_song_unknown(self, mock_mass: MagicMock, stream_title: str | None) -> None:
+         """A radio song that is not reported or not found can not be added."""
+diff --git a/tests/models/test_player_state_updates.py b/tests/models/test_player_state_updates.py
+index bf4a488..652af66 100644
+--- a/tests/models/test_player_state_updates.py
++++ b/tests/models/test_player_state_updates.py
+@@ -978,6 +978,38 @@ class TestInputCollection:
+         assert player.current_media.image_url == "http://ma/item.jpg"
+         assert mock_mass.metadata.get_image_url.call_count == 1
+ 
++    @pytest.mark.parametrize(
++        ("album", "description", "expected"),
++        [
++            pytest.param("Album", "Radio Freccia", "Album · Radio Freccia", id="album-and-source"),
++            pytest.param("Album", None, "Album", id="album-only"),
++            pytest.param(None, "Radio Freccia", "Radio Freccia", id="source-only"),
++        ],
++    )
++    def test_a_stream_source_name_rides_beside_the_album(
++        self,
++        mock_mass: MagicMock,
++        album: str | None,
++        description: str | None,
++        expected: str,
++    ) -> None:
++        """The description (e.g. source name) is shown beside the album, not replacing it."""
++        streamdetails = StreamDetails(
++            provider="test_provider",
++            item_id="item_1",
++            audio_format=AudioFormat(),
++            media_type=MediaType.RADIO,
++            stream_metadata=StreamMetadata(
++                title="Recognised", artist="Someone", album=album, description=description
++            ),
++        )
++        player = _queue_item_player(mock_mass, _queue_item(streamdetails=streamdetails))
++
++        player.update_state(signal_event=False)
++
++        assert player.current_media is not None
++        assert player.current_media.album == expected
++
+     @pytest.mark.parametrize("stream_image_url", [None, "http://stream/now.jpg"])
+     def test_image_of_a_live_source_is_only_looked_up_when_what_it_plays_has_none(
+         self, mock_mass: MagicMock, stream_image_url: str | None
