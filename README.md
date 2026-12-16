@@ -56,7 +56,7 @@ needs touching when a source misbehaves; the reasoning behind each number is in
 | Option | Default | Meaning |
 | :-- | :-- | :-- |
 | Detect speech with CLAP *(RAM heavy, check documentation)* | radio and casts | speech clears the card and pauses requests during adverts and links; costs about 1 GB of memory while loaded |
-| Show the source name | off | append the station or input to the album line |
+| Show the source name | off | add the station or input beside the album, keeping the album clean for track lookup |
 | Show the position in the track | off | report the matched offset as progress |
 | Use full-size Apple artwork | off | ask Apple for a 1200x1200 cover instead of the 400x400 Shazam links; sharper on a TV or dashboard, but each cover downloads about five times larger |
 | Look up the length on Apple | off | ask Apple's public catalogue for the length of a track the library does not know, so the end of it can be armed; one request per track to a second outbound host |

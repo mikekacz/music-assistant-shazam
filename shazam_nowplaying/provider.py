@@ -2256,6 +2256,15 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
         state.recent.append(result.identity)
         return len(state.recent) == state.recent.maxlen and len(set(state.recent)) == 1
 
+    @staticmethod
+    def _track_uri(result: Recognition) -> str | None:
+        """Return the Music Assistant track uri on Apple Music, when Shazam carries its id."""
+        apple_id = result.apple_music_id
+        if not apple_id or not re.fullmatch(r"[0-9]+", apple_id):
+            return None
+        # the server resolves the provider domain to the loaded Apple Music instance
+        return f"apple_music://track/{apple_id}"
+
     def _report(self, session_id: str, state: _SessionState, result: Recognition) -> None:
         """Report the recognised track, and stop when the stream refuses the report."""
         self._mark_music(state.streamdetails.uri)
@@ -2272,18 +2281,18 @@ class ShazamNowPlayingProvider(AudioAnalysisProvider):
             # the window ends in what is playing now.
             elapsed = int(result.offset_seconds + state.window)
             updated = time.time()
-        album = result.album
-        if state.label:
-            album = f"{album} · {state.label}" if album else state.label
         image_url = result.artwork_url
         if image_url and bool(self.get_config_value(CONF_APPLE_ARTWORK, DEFAULT_APPLE_ARTWORK)):
             image_url = full_size_artwork_url(image_url)
         metadata = StreamMetadata(
             title=result.title,
             artist=result.artist,
-            album=album,
+            album=result.album,
+            # the station or input rides beside the album, leaving the album itself
+            # clean for the server's track lookup and favourites
+            description=state.label,
             image_url=image_url,
-            uri=result.shazam_url,
+            uri=self._track_uri(result),
             elapsed_time=elapsed,
             elapsed_time_last_updated=updated,
         )

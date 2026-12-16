@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A recognised track carries its Apple Music link.** When Shazam includes the recording's
+  Apple Music id, the report's `uri` is `apple_music://track/<id>` instead of the Shazam web
+  page, so a server that resolves the currently playing track can fetch the exact item for
+  favourites and playlists. No extra request is made; without a numeric id the uri is empty.
+- **The station or input name no longer joins the album string.** It is reported as
+  `description` instead, so the album stays clean for track lookup by name. Clients that show
+  the description beside the album (the Music Assistant server change) keep the source name
+  on the card.
+
 ## 0.5.2 — 2026-12-09
 
 Two features contributed by `lichuu`, both made opt-in so no existing install changes behaviour

@@ -265,8 +265,13 @@ stripped, so that alternation neither restarts the position nor re-reports the c
 
 ## 7. Stage 6 — reporting and falling back
 
-- **`source_label`** — appends the station or input to the album line, because Music Assistant
-  has nowhere else to put it.
+- **`source_label`** — adds the station or input as `StreamMetadata.description`, beside the
+  album, leaving `album` clean so the server's track lookup and favourites can match it. A
+  recording without an album shows it on the album line.
+- **Track link** — when Shazam carries the recording's Apple Music id, `StreamMetadata.uri`
+  is `apple_music://track/<id>`. Music Assistant can resolve the exact track for a favourite
+  or playlist action instead of searching by name. No request is made to Apple; without a
+  numeric id the uri is `None`.
 - **`show_position`** — reports the offset as playback position.
 - **`apple_artwork`** — the cover is reported as Shazam links it, a 400x400 `mzstatic.com`
   image. With *Use full-size Apple artwork* on, the same URL is asked for at 1200x1200, and

@@ -232,8 +232,36 @@ async def test_recognises_and_reports_a_live_source() -> None:
     assert key == session_id
     assert (metadata.title, metadata.artist) == ("Wódeczka", "Nocny Kochanek")
     assert metadata.album == "Urwany film"
+    assert metadata.description is None
     assert metadata.image_url == "https://example.test/cover.jpg"
+    assert metadata.uri is None
     await provider.cancel(session_id)
+
+
+async def test_the_apple_music_id_is_reported_as_a_track_uri() -> None:
+    """Shazam's Apple Music id becomes a Music Assistant track uri, with no lookup."""
+    answer = copy.deepcopy(ANSWER)
+    answer["track"]["hub"] = {"actions": [{"type": "applemusicplay", "id": "1097861770"}]}
+    mass = FakeMass()
+    provider = _provider(mass)
+    provider._shazam = FakeShazam(answer)
+    session_id = "apple-uri"
+
+    assert await provider.start_analysis(session_id, _streamdetails(), PCM) is True
+    provider._state[session_id].interval = 0.02
+    await provider.process_pcm_chunk(session_id, _tone(13.0))
+    await _wait_for(lambda: bool(mass.shown))
+
+    (_, metadata) = mass.shown[0]
+    assert metadata.uri == "apple_music://track/1097861770"
+    await provider.cancel(session_id)
+
+
+def test_a_non_numeric_apple_music_id_is_not_reported_as_a_uri() -> None:
+    """An id that is not an Apple Music catalog id never becomes a uri."""
+    for apple_id in (None, "", "abc", "1097861770/../x", "١٢٣"):
+        result = Recognition(title="Paranoid Android", artist="Radiohead", apple_music_id=apple_id)
+        assert ShazamNowPlayingProvider._track_uri(result) is None
 
 
 async def test_artwork_is_upsized_only_when_enabled() -> None:
@@ -517,8 +545,8 @@ async def test_a_known_track_is_checked_rarely_until_its_end() -> None:
     await provider.cancel(session_id)
 
 
-async def test_the_station_name_joins_the_album_line() -> None:
-    """A recognised track keeps showing which station it came from."""
+async def test_the_station_name_rides_beside_the_album() -> None:
+    """A recognised track keeps its station in the description, leaving the album clean."""
     mass = FakeMass()
     provider = _provider(mass)
     provider._shazam = FakeShazam()
@@ -531,12 +559,13 @@ async def test_the_station_name_joins_the_album_line() -> None:
     await _wait_for(lambda: bool(mass.shown))
 
     (_, metadata) = mass.shown[0]
-    assert metadata.album == "Urwany film · Radio Freccia"
+    assert metadata.album == "Urwany film"
+    assert metadata.description == "Radio Freccia"
     await provider.cancel(session_id)
 
 
 async def test_the_source_name_can_be_switched_off() -> None:
-    """With the option off the album line holds only the album."""
+    """With the option off the description holds no station name."""
     mass = FakeMass()
     provider = _provider(mass)
     provider._shazam = FakeShazam()
@@ -550,6 +579,7 @@ async def test_the_source_name_can_be_switched_off() -> None:
 
     (_, metadata) = mass.shown[0]
     assert metadata.album == "Urwany film"
+    assert metadata.description is None
     await provider.cancel(session_id)
 
 
@@ -976,7 +1006,8 @@ async def test_a_line_in_is_labelled_with_its_device() -> None:
     await _wait_for(lambda: bool(mass.shown))
 
     (_, metadata) = mass.shown[0]
-    assert metadata.album == "Urwany film · Line-in (Turntable Pi)"
+    assert metadata.album == "Urwany film"
+    assert metadata.description == "Line-in (Turntable Pi)"
     await provider.cancel(session_id)
 
 
