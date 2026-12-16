@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 — 2026-12-16
 
 - **A recognised track carries its Apple Music link.** When Shazam includes the recording's
   Apple Music id, the report's `uri` is `apple_music://track/<id>` instead of the Shazam web
